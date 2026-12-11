@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Omnislash · Gestão de Alta Performance</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
 <!-- ============ NOVO: GOOGLE DRIVE SYNC — Google Identity Services (carregamento assíncrono, não bloqueia o app se falhar) ============ -->
 <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -506,7 +507,7 @@ input,textarea,select{font-family:var(--font)}
         <button class="btn btn-neon btn-sm" onclick="openTask()">+ Adicionar</button>
       </div>
       <div class="toolbar">
-        <div class="srch"><span style="color:var(--t3);font-size:.82rem">⌕</span><input type="text" id="srch-inp" placeholder="Buscar por título, CC, código…" oninput="renderActive()"></div>
+        <div class="srch"><span style="color:var(--t3);font-size:.82rem">⌕</span><input type="text" id="srch-inp" placeholder="Buscar por título, CC, código…" oninput="debouncedRenderActive()"></div>
         <select class="fsel" id="fsort" onchange="renderActive()"><option value="new">Mais Recentes</option><option value="old">Mais Antigas</option><option value="deadline">Por Prazo</option><option value="pct">Por Progresso</option></select>
         <select class="fsel" id="fstat" onchange="renderActive()"><option value="">Todos os Status</option><option value="green">No Prazo</option><option value="yellow">Atenção</option><option value="red">Urgente</option><option value="slate">Atrasado</option></select>
         <select class="fsel" id="fgrp" onchange="renderActive()"><option value="">Todos os Grupos</option></select>
@@ -627,22 +628,35 @@ var tempCL=[],tempFlag='',tempDeps=[];
 var editGroupId=null,curView='active',tmBannerShown=false,dragSrc=null;
 
 function save(){
-  localStorage.setItem('omni3_tasks',JSON.stringify(ST.tasks));
-  localStorage.setItem('omni3_done',JSON.stringify(ST.done));
-  localStorage.setItem('omni3_inactive',JSON.stringify(ST.inactive));
-  localStorage.setItem('omni3_trash',JSON.stringify(ST.trash));
-  localStorage.setItem('omni3_groups',JSON.stringify(ST.groups));
-  localStorage.setItem('omni3_pinned',JSON.stringify(ST.pinnedGroups));
+  try{
+    localStorage.setItem('omni3_tasks',JSON.stringify(ST.tasks));
+    localStorage.setItem('omni3_done',JSON.stringify(ST.done));
+    localStorage.setItem('omni3_inactive',JSON.stringify(ST.inactive));
+    localStorage.setItem('omni3_trash',JSON.stringify(ST.trash));
+    localStorage.setItem('omni3_groups',JSON.stringify(ST.groups));
+    localStorage.setItem('omni3_pinned',JSON.stringify(ST.pinnedGroups));
+    return true;
+  }catch(e){
+    console.error('[Omnislash] Falha ao salvar dados locais.',e);
+    if(e&&e.name==='QuotaExceededError'){toast('Armazenamento local cheio — as alterações podem não ter sido salvas. Exporte um backup e libere espaço.','err');}
+    else{toast('Não foi possível salvar os dados locais. Exporte um backup.','err');}
+    return false;
+  }
+}
+function loadKey(key){
+  try{
+    var v=JSON.parse(localStorage.getItem(key)||'[]');
+    if(!Array.isArray(v)){console.warn('[Omnislash] Dados inválidos em '+key+' — lista reiniciada vazia; as outras listas foram preservadas.');return [];}
+    return v;
+  }catch(e){console.warn('[Omnislash] Dados corrompidos em '+key+' — lista reiniciada vazia; as outras listas foram preservadas.',e);return [];}
 }
 function load(){
-  try{
-    ST.tasks   =JSON.parse(localStorage.getItem('omni3_tasks')||'[]');
-    ST.done    =JSON.parse(localStorage.getItem('omni3_done')||'[]');
-    ST.inactive=JSON.parse(localStorage.getItem('omni3_inactive')||'[]');
-    ST.trash   =JSON.parse(localStorage.getItem('omni3_trash')||'[]');
-    ST.groups  =JSON.parse(localStorage.getItem('omni3_groups')||'[]');
-    ST.pinnedGroups=JSON.parse(localStorage.getItem('omni3_pinned')||'[]');
-  }catch(e){ST.tasks=[];ST.done=[];ST.inactive=[];ST.trash=[];ST.groups=[];ST.pinnedGroups=[];}
+  ST.tasks   =loadKey('omni3_tasks');
+  ST.done    =loadKey('omni3_done');
+  ST.inactive=loadKey('omni3_inactive');
+  ST.trash   =loadKey('omni3_trash');
+  ST.groups  =loadKey('omni3_groups');
+  ST.pinnedGroups=loadKey('omni3_pinned');
 }
 
 function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,6);}
@@ -764,6 +778,8 @@ function gotoView(v){
   renderAll();
 }
 
+var searchDebounceTimer=null;
+function debouncedRenderActive(){clearTimeout(searchDebounceTimer);searchDebounceTimer=setTimeout(function(){renderActive();},180);}
 function renderAll(){renderKPIs();renderGPP();renderActive();renderDone();renderInactive();renderTrash();renderGroups();updateBadges();updateGroupSelects();calcTarget();}
 
 function renderKPIs(){
@@ -1307,6 +1323,10 @@ function importData(event){
         return;
       }
       openConfirm('⬆ Importar Dados','Isso SUBSTITUIRÁ todos os dados atuais pelos do arquivo. Confirma?','⚠️',function(){
+        var now2=new Date();
+        var bk='omni3_backup_'+now2.getFullYear()+String(now2.getMonth()+1).padStart(2,'0')+String(now2.getDate()).padStart(2,'0')+'_'+String(now2.getHours()).padStart(2,'0')+String(now2.getMinutes()).padStart(2,'0');
+        var bkOk=true;
+        try{localStorage.setItem(bk,JSON.stringify({version:'omnislash_v3_export',exportedAt:now2.toISOString(),tasks:ST.tasks,done:ST.done,inactive:ST.inactive,trash:ST.trash,groups:ST.groups,pinnedGroups:ST.pinnedGroups}));}catch(e){bkOk=false;console.warn('[Omnislash] Backup automático antes da importação falhou.',e);}
         ST.tasks=data.tasks||[];
         ST.done=data.done||[];
         ST.inactive=data.inactive||[];
@@ -1314,7 +1334,7 @@ function importData(event){
         ST.groups=data.groups||[];
         ST.pinnedGroups=data.pinnedGroups||[];
         save();renderAll();
-        toast('Dados importados com sucesso!','ok');
+        toast(bkOk?'Dados importados com sucesso! Backup anterior salvo em '+bk+'.':'Dados importados com sucesso! (Não foi possível gravar o backup automático.)','ok');
       });
     }catch(err){
       toast('Erro ao ler o arquivo JSON.','err');
@@ -1355,11 +1375,13 @@ function seedDemo(){
   ];
   ST.inactive=[{id:uid(),title:'Análise de Fadiga — Estrutura Metálica S3',description:'Estudo de vida à fadiga da estrutura S3 sob carga cíclica.',startDate:fmt(-30),endDate:fmt(-5),costCenter:'CC-0033',drawingCode:'EST-2023-0099',flag:'terceiro',groupId:null,type:'task',checklist:[{text:'Coleta de dados de carga operacional',done:true},{text:'Simulação em software FEA',done:false}],manualPct:30,manualOverride:false,blocked:false,deps:[],inactReason:'Aguardando liberação do software de simulação FEA — licença em renovação. Retorno previsto Q3/2024.',inactivatedAt:now-864e5*3,createdAt:now-864e5*30,updatedAt:now-864e5*3}];
   ST.done=[];ST.trash=[];ST.pinnedGroups=[g1];
+  try{localStorage.setItem('omni3_seeded','1');}catch(e){console.warn('[Omnislash] Não foi possível gravar a flag de dados de demonstração.',e);}
 }
 
 function init(){
   load();
-  if(!ST.tasks.length&&!ST.done.length&&!ST.inactive.length&&!ST.trash.length){seedDemo();save();}
+  var seeded=false;try{seeded=!!localStorage.getItem('omni3_seeded');}catch(e){seeded=false;}
+  if(!seeded&&!ST.tasks.length&&!ST.done.length&&!ST.inactive.length&&!ST.trash.length){seedDemo();save();}
   document.getElementById('sb-date').textContent=new Date().toLocaleDateString('pt-BR',{weekday:'short',day:'2-digit',month:'short',year:'numeric'});
   renderAll();
 }
